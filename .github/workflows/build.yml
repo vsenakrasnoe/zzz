@@ -1,0 +1,219 @@
+name: Build TTCustomMod.dylib (iOS ARM64)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'src/**'
+      - 'scripts/**'
+      - '.github/workflows/build.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'scripts/**'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+    inputs:
+      mirror_base_url:
+        description: 'Public GitHub mirror base URL (db-mirror branch raw URL)'
+        required: false
+        default: 'https://raw.githubusercontent.com/vsenakrasnoe/zzz/db-mirror'
+
+jobs:
+  build-ios-arm64:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch SponsorBlock snapshot for embedded fallback DB
+        env:
+          MIRROR_BASE_URL: ${{ inputs.mirror_base_url || 'https://raw.githubusercontent.com/vsenakrasnoe/zzz/db-mirror' }}
+          DIRECT_DB_URL: https://cdn.sponblocktikitoki.dpdns.org/db.bin
+        run: |
+          set -euo pipefail
+          mkdir -p build/tmp
+          DB_PATH="build/tmp/db.bin"
+          FETCHED=0
+
+          echo "Checking mirror meta.json at ${MIRROR_BASE_URL}/meta.json ..."
+          if curl -fsSL --connect-timeout 10 --max-time 20 "${MIRROR_BASE_URL}/meta.json" -o build/tmp/meta.json; then
+            DL_URL=$(python3 -c '
+          import json, sys
+          try:
+              m = json.load(open("build/tmp/meta.json", "r", encoding="utf-8"))
+              u = m.get("download_url", "")
+              print(u if isinstance(u, str) and u.startswith(("http://", "https://")) else "")
+          except Exception:
+              print("")
+          ')
+            if [ -n "${DL_URL}" ]; then
+              echo "Downloading snapshot from meta download_url: ${DL_URL}"
+              if curl -fsSL --connect-timeout 10 --max-time 30 "${DL_URL}" -o "${DB_PATH}"; then
+                FETCHED=1
+              fi
+            fi
+          fi
+
+          if [ "${FETCHED}" -eq 0 ]; then
+            echo "Trying mirror db.bin at ${MIRROR_BASE_URL}/db.bin ..."
+            if curl -fsSL --connect-timeout 10 --max-time 30 "${MIRROR_BASE_URL}/db.bin" -o "${DB_PATH}"; then
+              FETCHED=1
+            fi
+          fi
+
+          if [ "${FETCHED}" -eq 0 ]; then
+            echo "Mirror unavailable, falling back to direct MidTano CDN: ${DIRECT_DB_URL}"
+            curl -fsSL --connect-timeout 10 --max-time 30 "${DIRECT_DB_URL}" -o "${DB_PATH}"
+          fi
+
+          python3 scripts/generate_embedded_db.py "${DB_PATH}" src/core/sb_embedded_db_data.cpp
+
+      - name: Host C++17 Core & Embedded DB Self-Test
+        run: |
+          set -euo pipefail
+          mkdir -p build/host
+          cat << 'EOF' > build/host/selftest.cpp
+          #include "sb_embedded_db.hpp"
+          #include "sb_engine.hpp"
+          #include <cstdio>
+          int main() {
+              sb::SponsorBlockEngine eng;
+              std::string err;
+              if (!eng.loadSnapshotFromMemory(sb::kEmbeddedDbData, sb::kEmbeddedDbSize, &err)) {
+                  std::fprintf(stderr, "FAIL: embedded DB parse error: %s\n", err.c_str());
+                  return 1;
+              }
+              auto st = eng.stats();
+              std::printf("OK: embedded MADB v%d loaded: %zu active / %zu total segments, %zu hashes, sha256=%s\n",
+                          st.snapshotVersion, st.activeSegments, st.totalSnapshotEntries,
+                          st.indexedHashes, sb::kEmbeddedDbSha256);
+              if (!st.loaded || st.activeSegments == 0 || st.indexedHashes == 0) {
+                  std::fprintf(stderr, "FAIL: empty SponsorBlock index\n");
+                  return 1;
+              }
+              return 0;
+          }
+          EOF
+
+          clang++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -Werror \
+            -Isrc/core \
+            build/host/selftest.cpp \
+            src/core/sb_landmarks.cpp \
+            src/core/sb_snapshot.cpp \
+            src/core/sb_matcher.cpp \
+            src/core/sb_pcm.cpp \
+            src/core/sb_engine.cpp \
+            src/core/sb_embedded_db_data.cpp \
+            -o build/host/selftest
+
+          ./build/host/selftest
+
+      - name: Compile TTCustomMod.dylib (iOS 15+ ARM64)
+        env:
+          MIRROR_BASE_URL: ${{ inputs.mirror_base_url || 'https://raw.githubusercontent.com/vsenakrasnoe/zzz/db-mirror' }}
+        run: |
+          set -euo pipefail
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "Using iOS SDK: ${SDK_PATH}"
+
+          mkdir -p build/obj build/out
+
+          COMMON_FLAGS=(
+            -arch arm64
+            -isysroot "${SDK_PATH}"
+            -miphoneos-version-min=15.0
+            -O2
+            -fPIC
+            -fvisibility=hidden
+            -Wall
+            -Wextra
+          )
+
+          # 1. Pure C++17 SponsorBlock core (-ffp-contract=off is mandatory for ARM64 FFT parity)
+          for src in src/core/*.cpp; do
+            obj="build/obj/core_$(basename "${src%.cpp}").o"
+            echo "CXX  ${src}"
+            xcrun --sdk iphoneos clang++ "${COMMON_FLAGS[@]}" \
+              -std=c++17 -ffp-contract=off \
+              -Isrc/core \
+              -c "${src}" -o "${obj}"
+          done
+
+          # 2. Objective-C files
+          while IFS= read -r -d '' src; do
+            rel="${src#src/ios/}"
+            safe="${rel//\//_}"
+            obj="build/obj/objc_${safe%.m}.o"
+            echo "OBJC ${src}"
+            xcrun --sdk iphoneos clang "${COMMON_FLAGS[@]}" \
+              -fobjc-arc \
+              -DSB_MIRROR_BASE_URL="\"${MIRROR_BASE_URL}\"" \
+              -Isrc/ios \
+              -c "${src}" -o "${obj}"
+          done < <(find src/ios -name '*.m' -print0)
+
+          # 3. Objective-C++ files
+          while IFS= read -r -d '' src; do
+            rel="${src#src/ios/}"
+            safe="${rel//\//_}"
+            obj="build/obj/objcxx_${safe%.mm}.o"
+            echo "OBJCXX ${src}"
+            xcrun --sdk iphoneos clang++ "${COMMON_FLAGS[@]}" \
+              -std=c++17 -fobjc-arc -ffp-contract=off \
+              -DSB_MIRROR_BASE_URL="\"${MIRROR_BASE_URL}\"" \
+              -Isrc/core -Isrc/ios \
+              -c "${src}" -o "${obj}"
+          done < <(find src/ios -name '*.mm' -print0)
+
+          # 4. Link standalone ARM64 dylib (zero jailbreak framework dependencies)
+          echo "LINK build/out/TTCustomMod.dylib"
+          xcrun --sdk iphoneos clang++ \
+            -arch arm64 \
+            -isysroot "${SDK_PATH}" \
+            -miphoneos-version-min=15.0 \
+            -shared \
+            -install_name @rpath/TTCustomMod.dylib \
+            -Wl,-dead_strip \
+            build/obj/*.o \
+            -lc++ \
+            -framework Foundation \
+            -framework UIKit \
+            -framework AVFoundation \
+            -framework CoreMedia \
+            -framework CoreTelephony \
+            -framework QuartzCore \
+            -o build/out/TTCustomMod.dylib
+
+          # Ad-hoc sign so the binary has a clean Mach-O code directory before E-Sign re-signs it
+          codesign --force --sign - build/out/TTCustomMod.dylib
+
+      - name: Verify binary architecture & zero jailbreak dependencies
+        run: |
+          set -euo pipefail
+          DYLIB="build/out/TTCustomMod.dylib"
+          file "${DYLIB}"
+          ls -lh "${DYLIB}"
+          shasum -a 256 "${DYLIB}"
+          echo "--- Install Name (otool -D) ---"
+          otool -D "${DYLIB}"
+          echo "--- Linked Libraries (otool -L) ---"
+          otool -L "${DYLIB}"
+
+          # Ensure ARM64 Mach-O dylib & @rpath install name
+          file "${DYLIB}" | grep -q "arm64"
+          otool -D "${DYLIB}" | grep -q "@rpath/TTCustomMod.dylib"
+
+          # Hard gate: reject any jailbreak framework dependency
+          if otool -L "${DYLIB}" | grep -Eqi "(CydiaSubstrate|Substitute|ElleKit|Orion|libhooker|Cephei)"; then
+            echo "ERROR: Forbidden jailbreak dependency detected!"
+            exit 1
+          fi
+
+      - name: Upload TTCustomMod.dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TTCustomMod-ios-arm64
+          path: build/out/TTCustomMod.dylib
+          retention-days: 30
