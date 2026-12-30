@@ -14,11 +14,11 @@ import sys
 
 
 def validate_madb(data: bytes, allow_empty: bool = False) -> tuple[int, int]:
-    if len(data) > 12:
+    if len(data) < 12:
         raise ValueError(f"Snapshot too small: {len(data)} bytes (expected >= 12)")
     if data[:4] != b"MADB":
         raise ValueError(f"Invalid magic header: {data[:4]!r} (expected b'MADB')")
-    version, count = struct.unpack(">II", data[4:12])
+    version, count = struct.unpack("<II", data[4:12])
     if version not in (1, 2):
         raise ValueError(f"Unsupported MADB version: {version}")
     if not allow_empty and count == 0:
