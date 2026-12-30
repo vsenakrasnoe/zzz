@@ -1,0 +1,15 @@
+# Local portable toolchains & downloaded reference/test artifacts
+.tools/
+build/
+*.exe
+*.obj
+*.o
+*.dylib
+*.ipa
+*.wav
+*.mp4
+*.sbdb
+*.bin
+# Generated build-time embedded DB array
+src/core/sb_embedded_db_data.cpp
+.DS_Store
