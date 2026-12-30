@@ -32,6 +32,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSArray<NSString *> *cacheKeys;
 @property (nonatomic, copy) NSArray<NSString *> *audioOnlyURLs;
 @property (nonatomic, copy) NSArray<NSString *> *videoURLs;
+@property (nonatomic, copy) NSArray<NSString *> *subtitleURLs;
 
 @end
 

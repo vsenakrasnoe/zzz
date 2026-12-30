@@ -1,5 +1,6 @@
 #import "TTCMSBSkipController.h"
 #import "TTCMSBAudioExtractor.h"
+#import "TTCMSBSubtitleAnalyzer.h"
 #import "../../TTCMConfig.h"
 #import "../../TTCMLogger.h"
 #import "../../TTCMToast.h"
@@ -77,9 +78,10 @@ static const CFTimeInterval kSkipCooldownSec = 0.45;
             self->_lastSkipTimestamp = 0.0;
             [self stopPollingTimer];
 
-            // Cancel previous video's background extraction immediately on swipe
+            // Cancel previous video's background extraction & subtitle analysis immediately on swipe
             if (![self->_inFlightAwemeId isEqualToString:source.awemeId]) {
                 [[TTCMSBAudioExtractor shared] cancelCurrentTask];
+                [[TTCMSBSubtitleAnalyzer shared] cancelCurrentTask];
                 self->_inFlightAwemeId = nil;
             }
         }
@@ -100,38 +102,51 @@ static const CFTimeInterval kSkipCooldownSec = 0.45;
             return;
         }
 
-        // Ensure we have at least one cache path/key or remote URL before running extraction
+        // Ensure we have at least one cache path/key, remote URL, or subtitle URL before running
         if (source.localFilePaths.count == 0 &&
             source.cacheKeys.count == 0 &&
             source.audioOnlyURLs.count == 0 &&
-            source.videoURLs.count == 0) {
+            source.videoURLs.count == 0 &&
+            source.subtitleURLs.count == 0) {
             return;
         }
 
         self->_inFlightAwemeId = [source.awemeId copy];
-        __weak typeof(self) weakSelf = self;
-        [[TTCMSBAudioExtractor shared] analyzeVideoSource:source
-                                               completion:^(NSString *awemeId,
-                                                            NSArray<TTCMSBSkipInterval *> *intervals,
-                                                            BOOL succeeded) {
-            TTCMSBSkipController *strongSelf = weakSelf;
-            if (!strongSelf) return;
+        __weak __typeof__(self) weakSelf = self;
 
-            if ([strongSelf->_inFlightAwemeId isEqualToString:awemeId]) {
-                strongSelf->_inFlightAwemeId = nil;
-            }
+        // 1. Audio fingerprint analysis (primary core)
+        if (source.localFilePaths.count > 0 || source.cacheKeys.count > 0 ||
+            source.audioOnlyURLs.count > 0 || source.videoURLs.count > 0) {
+            [[TTCMSBAudioExtractor shared] analyzeVideoSource:source
+                                                   completion:^(NSString *awemeId,
+                                                                NSArray<TTCMSBSkipInterval *> *intervals,
+                                                                BOOL succeeded) {
+                TTCMSBSkipController *strongSelf = weakSelf;
+                if (!strongSelf) return;
 
-            if (succeeded) {
-                [strongSelf storeIntervals:intervals forAwemeId:awemeId];
-                if ([strongSelf->_currentAwemeId isEqualToString:awemeId]) {
-                    strongSelf->_activeIntervals = intervals;
-                    if (strongSelf->_isPlaying && intervals.count > 0) {
-                        [strongSelf startPollingTimerIfNeeded];
-                        [strongSelf pollPlaybackTime];
-                    }
+                if ([strongSelf->_inFlightAwemeId isEqualToString:awemeId]) {
+                    strongSelf->_inFlightAwemeId = nil;
                 }
-            }
-        }];
+
+                if (succeeded) {
+                    [strongSelf mergeAndActivateIntervals:intervals forAwemeId:awemeId cacheEmpty:YES];
+                }
+            }];
+        } else {
+            self->_inFlightAwemeId = nil;
+        }
+
+        // 2. Subtitle stopword fallback (runs concurrently & merges with audio results)
+        if ([TTCMConfig shared].sponsorBlockSubtitlesEnabled && source.subtitleURLs.count > 0) {
+            [[TTCMSBSubtitleAnalyzer shared] analyzeSubtitlesForAwemeId:source.awemeId
+                                                           subtitleURLs:source.subtitleURLs
+                                                             completion:^(NSString *awemeId,
+                                                                          NSArray<TTCMSBSkipInterval *> *subIntervals) {
+                TTCMSBSkipController *strongSelf = weakSelf;
+                if (!strongSelf || subIntervals.count == 0) return;
+                [strongSelf mergeAndActivateIntervals:subIntervals forAwemeId:awemeId cacheEmpty:NO];
+            }];
+        }
     };
 
     if ([NSThread isMainThread]) {
@@ -174,6 +189,100 @@ static const CFTimeInterval kSkipCooldownSec = 0.45;
     }
 }
 
++ (NSArray<TTCMSBSkipInterval *> *)coalesceIntervals:(NSArray<TTCMSBSkipInterval *> *)combined {
+    if (combined.count <= 1) return combined ?: @[];
+    NSArray<TTCMSBSkipInterval *> *sorted =
+        [combined sortedArrayUsingComparator:^NSComparisonResult(TTCMSBSkipInterval *a, TTCMSBSkipInterval *b) {
+            if (a.startSec < b.startSec) return NSOrderedAscending;
+            if (a.startSec > b.startSec) return NSOrderedDescending;
+            return NSOrderedSame;
+        }];
+
+    NSMutableArray<TTCMSBSkipInterval *> *merged = [NSMutableArray arrayWithCapacity:sorted.count];
+    for (TTCMSBSkipInterval *iv in sorted) {
+        TTCMSBSkipInterval *last = merged.lastObject;
+        if (last && iv.startSec <= last.endSec + 0.5) {
+            double newEnd = MAX(last.endSec, iv.endSec);
+            // Prefer audio-fingerprint metadata over subtitle metadata when overlapping
+            BOOL preferCurrent = ([last.segmentId isEqualToString:@"subtitle"] && ![iv.segmentId isEqualToString:@"subtitle"]);
+            TTCMSBSkipInterval *pick = preferCurrent ? iv : last;
+            TTCMSBSkipInterval *combinedIv = [[TTCMSBSkipInterval alloc] initWithStartSec:last.startSec
+                                                                                   endSec:newEnd
+                                                                                segmentId:pick.segmentId
+                                                                              segmentName:pick.segmentName
+                                                                                    votes:MAX(last.votes, iv.votes)
+                                                                                  partial:last.partial && iv.partial];
+            merged[merged.count - 1] = combinedIv;
+        } else {
+            [merged addObject:iv];
+        }
+    }
+    return [merged copy];
+}
+
+- (void)mergeAndActivateIntervals:(NSArray<TTCMSBSkipInterval *> *)incoming
+                       forAwemeId:(NSString *)awemeId
+                       cacheEmpty:(BOOL)cacheEmpty {
+    if (awemeId.length == 0) return;
+    NSArray<TTCMSBSkipInterval *> *existing = _intervalCache[awemeId];
+    if (!existing && incoming.count == 0 && !cacheEmpty) {
+        return;
+    }
+
+    NSMutableArray<TTCMSBSkipInterval *> *combined = [NSMutableArray array];
+    if (existing.count > 0) [combined addObjectsFromArray:existing];
+    if (incoming.count > 0) [combined addObjectsFromArray:incoming];
+    NSArray<TTCMSBSkipInterval *> *merged = [TTCMSBSkipController coalesceIntervals:combined];
+
+    [self storeIntervals:merged forAwemeId:awemeId];
+    if ([_currentAwemeId isEqualToString:awemeId]) {
+        _activeIntervals = merged;
+        [_skippedIndices removeAllIndexes];
+        if (_isPlaying && merged.count > 0) {
+            [self startPollingTimerIfNeeded];
+            [self pollPlaybackTime];
+        }
+    }
+}
+
+- (void)handleLiveSubtitleMatchAtPtsMs:(int64_t)ptsMs
+                            durationMs:(int64_t)durationMs
+                        matchedKeyword:(NSString *)keyword
+                                engine:(nullable id)engine {
+    if (![TTCMConfig shared].sponsorBlockEnabled || ![TTCMConfig shared].sponsorBlockSubtitlesEnabled) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self->_isPlaying) return;
+        if (engine && self->_currentEngine && engine != self->_currentEngine) return;
+
+        CFTimeInterval now = CACurrentMediaTime();
+        if ((now - self->_lastSkipTimestamp) < kSkipCooldownSec) return;
+
+        double cur = 0.0, dur = 0.0;
+        if (![self readPlaybackTime:&cur duration:&dur]) return;
+
+        double startSec = (ptsMs > 0) ? ((double)ptsMs / 1000.0) : cur;
+        double endSec = (durationMs > 0) ? (startSec + (double)durationMs / 1000.0 + 0.25) : (cur + 2.0);
+        if (endSec < cur + 1.2) endSec = cur + 1.5;
+        if (dur > 0.5 && endSec >= dur - 0.30) {
+            endSec = MAX(0.0, dur - 0.25);
+        }
+        if (endSec <= cur + 0.2) return;
+
+        self->_lastSkipTimestamp = now;
+        self->_lastObservedTime = endSec;
+        if ([self seekToTime:endSec]) {
+            TTCMLog(@"SB-SUB", @"[%@] Live subtitle skip (kw=%@) %.2fs -> %.2fs",
+                    self->_currentAwemeId ?: @"?", keyword ?: @"?", cur, endSec);
+            if ([TTCMConfig shared].sponsorBlockShowSkipToast) {
+                NSString *toast = [NSString stringWithFormat:@"Пропущено (субт.): %@ → %@",
+                                   [TTCMSBSkipController formatTimestamp:cur],
+                                   [TTCMSBSkipController formatTimestamp:endSec]];
+                [TTCMToast showText:toast duration:1.3];
+            }
+        }
+    });
+}
+
 #pragma mark - Bounded LRU Interval Cache
 
 - (void)storeIntervals:(NSArray<TTCMSBSkipInterval *> *)intervals forAwemeId:(NSString *)awemeId {
@@ -201,7 +310,7 @@ static const CFTimeInterval kSkipCooldownSec = 0.45;
                                   dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kPollIntervalMs * NSEC_PER_MSEC)),
                                   kPollIntervalMs * NSEC_PER_MSEC,
                                   25 * NSEC_PER_MSEC);
-        __weak typeof(self) weakSelf = self;
+        __weak __typeof__(self) weakSelf = self;
         dispatch_source_set_event_handler(_pollTimer, ^{
             [weakSelf pollPlaybackTime];
         });

@@ -18,7 +18,9 @@
 #import "TTCMConfig.h"
 #import "TTCMDiagnosticGesture.h"
 #import "TTCMLogger.h"
+#import "modules/download/TTCMDownloadModule.h"
 #import "modules/feed/TTCMFeedFilterModule.h"
+#import "modules/playerui/TTCMPlayerUIModule.h"
 #import "modules/region/TTCMRegionBypassModule.h"
 #import "modules/sb/TTCMSponsorBlockModule.h"
 
@@ -31,16 +33,21 @@ static void TTCMInstallTikTokModulesOnce(void) {
     }
 
     TTCMConfig *cfg = [TTCMConfig shared];
-    TTCMLog(@"INIT", @"MusicallyCore ready — installing modules (SB=%d Region=%d[%@] Feed=%d)",
+    TTCMLog(@"INIT", @"MusicallyCore ready — installing all 5 modules (SB=%d Sub=%d Region=%d[%@] Feed=%d DL=%d UI=%d)",
             cfg.sponsorBlockEnabled ? 1 : 0,
+            cfg.sponsorBlockSubtitlesEnabled ? 1 : 0,
             cfg.regionBypassEnabled ? 1 : 0,
             cfg.targetRegionCode,
-            cfg.feedFilterEnabled ? 1 : 0);
+            cfg.feedFilterEnabled ? 1 : 0,
+            cfg.downloadNoWMEnabled ? 1 : 0,
+            cfg.playerUIEnabled ? 1 : 0);
 
     // Always install hooks safely; each hook respects its live NSUserDefaults module flag
-    // so modules can be toggled at runtime in Settings without restarting where possible.
+    // so modules can be toggled independently at runtime in TTCustomMod Settings.
     [TTCMRegionBypassModule installTikTokHooks];
     [TTCMFeedFilterModule install];
+    [TTCMDownloadModule install];
+    [TTCMPlayerUIModule install];
     [TTCMSponsorBlockModule install];
 }
 
@@ -60,7 +67,7 @@ static void TTCustomModMain(void) {
     @autoreleasepool {
         NSString *bundleId = [NSBundle mainBundle].bundleIdentifier ?: @"unknown";
         NSString *appVer = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
-        TTCMLog(@"INIT", @"TTCustomMod MVP loaded in %@ (v%@)", bundleId, appVer);
+        TTCMLog(@"INIT", @"TTCustomMod v1.0 loaded in %@ (v%@)", bundleId, appVer);
 
         // Prime default NSUserDefaults values
         (void)[TTCMConfig shared];

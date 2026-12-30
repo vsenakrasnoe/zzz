@@ -31,6 +31,9 @@ static NSString * const TTCMKeySBShowSkipToast             = @"ttcm.sb.show_skip
 static NSString * const TTCMKeySBLastSyncTimestamp         = @"ttcm.sb.last_sync_ts";
 static NSString * const TTCMKeySBLastSyncedSHA256          = @"ttcm.sb.last_synced_sha256";
 static NSString * const TTCMKeySBLastSyncDateString        = @"ttcm.sb.last_sync_date_str";
+static NSString * const TTCMKeySBSubtitlesEnabled          = @"ttcm.sb.subtitles_enabled";
+static NSString * const TTCMKeySBStopwords                 = @"ttcm.sb.stopwords";
+static NSString * const TTCMKeySBStopwordsCustomized       = @"ttcm.sb.stopwords_customized";
 
 // Module 2 (Region bypass) settings
 static NSString * const TTCMKeyRegionCode                  = @"ttcm.region.code"; // @"US", @"DE", @"KZ", @"BY", @"GB", etc.
@@ -68,6 +71,11 @@ static NSString * const TTCMKeyFilterShopEnabled           = @"ttcm.feed.filter_
 @property (nonatomic, assign) NSTimeInterval lastDBSyncTimestamp;
 @property (nonatomic, copy, nullable) NSString *lastDBSyncedSHA256;
 @property (nonatomic, copy, nullable) NSString *lastDBSyncDateString;
+@property (nonatomic, assign) BOOL sponsorBlockSubtitlesEnabled;
+@property (nonatomic, copy) NSArray<NSString *> *sponsorBlockStopwords;
+@property (nonatomic, assign) BOOL sponsorBlockStopwordsCustomized;
++ (NSArray<NSString *> *)defaultStopwords;
+- (void)resetStopwordsToDefault;
 
 // Region options
 @property (nonatomic, copy) NSString *targetRegionCode;

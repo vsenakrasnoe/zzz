@@ -2,6 +2,7 @@
 #import "TTCMLogger.h"
 #import "TTCMToast.h"
 #import "TTCMSwizzle.h"
+#import "modules/playerui/TTCMSettingsViewController.h"
 #import <UIKit/UIKit.h>
 
 static void (*sOrigWindowMakeKeyAndVisible)(id, SEL) = NULL;
@@ -58,10 +59,8 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 
 - (void)handleTripleTap:(UITapGestureRecognizer *)gr {
     if (gr.state != UIGestureRecognizerStateRecognized) return;
-    NSString *logText = [[TTCMLogger shared] exportLogText];
-    [UIPasteboard generalPasteboard].string = logText;
-    TTCMLog(@"DIAG", @"Diagnostic log copied to pasteboard (%lu chars)", (unsigned long)logText.length);
-    [TTCMToast showText:@"Лог скопирован" duration:1.5];
+    TTCMLog(@"UI", @"Triple-tap gesture triggered -> opening TTCustomMod Settings");
+    [TTCMSettingsViewController presentFromTopMostViewController];
 }
 
 @end

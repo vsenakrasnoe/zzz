@@ -1,0 +1,171 @@
+name: Sync SponsorBlock DB Mirror
+
+on:
+  schedule:
+    # Run once every 24 hours (03:17 UTC)
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-db:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Fetch and validate MidTano snapshot
+        id: fetch
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/sb_mirror
+          DB_FILE="/tmp/sb_mirror/db.bin"
+
+          curl -fsSL \
+            --retry 3 \
+            --retry-delay 5 \
+            --connect-timeout 15 \
+            --max-time 60 \
+            -H "User-Agent: TTCustomMod-MirrorSync/1.0" \
+            "https://cdn.sponblocktikitoki.dpdns.org/db.bin" \
+            -o "${DB_FILE}"
+
+          python3 - << 'EOF'
+          import datetime
+          import hashlib
+          import json
+          import os
+          import struct
+
+          db_path = "/tmp/sb_mirror/db.bin"
+          with open(db_path, "rb") as f:
+              data = f.read()
+
+          size = len(data)
+          if size < 12:
+              raise SystemExit(f"Invalid snapshot: too small ({size} bytes)")
+          if data[:4] != b"MADB":
+              raise SystemExit(f"Invalid snapshot magic: {data[:4]!r} (expected b'MADB')")
+
+          # MidTano MADB header stores version & entry count in little-endian uint32
+          version, entries = struct.unpack("<II", data[4:12])
+          if version not in (1, 2):
+              raise SystemExit(f"Unsupported MADB version: {version}")
+          if entries == 0:
+              raise SystemExit("Snapshot rejected: 0 entries")
+
+          sha256 = hashlib.sha256(data).hexdigest()
+          now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          use_release = size >= (50 * 1024 * 1024)
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          meta = {
+              "format": "MADB",
+              "version": version,
+              "entries": entries,
+              "size": size,
+              "sha256": sha256,
+              "updated_at": now_utc,
+              "storage": "release" if use_release else "branch",
+              "download_url": (
+                  f"https://github.com/{repo}/releases/download/db-latest/db.bin"
+                  if use_release
+                  else f"https://raw.githubusercontent.com/{repo}/db-mirror/db.bin"
+              ),
+          }
+
+          with open("/tmp/sb_mirror/meta.json", "w", encoding="utf-8") as f:
+              json.dump(meta, f, indent=2)
+              f.write("\n")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"use_release={'true' if use_release else 'false'}\n")
+              out.write(f"size={size}\n")
+              out.write(f"entries={entries}\n")
+              out.write(f"sha256={sha256}\n")
+              out.write(f"updated_at={now_utc}\n")
+
+          print(f"Validated MADB v{version}: {entries} entries, {size} bytes, sha256={sha256}, release={use_release}")
+          EOF
+
+      - name: Preserve or initialize stopwords.json from existing db-mirror branch
+        run: |
+          set -euo pipefail
+          STOPWORDS_PATH="/tmp/sb_mirror/stopwords.json"
+          RAW_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/db-mirror/stopwords.json"
+          if curl -fsSL --connect-timeout 10 --max-time 15 "${RAW_URL}" -o "${STOPWORDS_PATH}" 2>/dev/null; then
+            if python3 -c 'import json; json.load(open("/tmp/sb_mirror/stopwords.json", encoding="utf-8"))' 2>/dev/null; then
+              echo "Preserved existing stopwords.json from db-mirror"
+              exit 0
+            fi
+          fi
+
+          cat << 'EOF' > "${STOPWORDS_PATH}"
+          {
+            "version": 1,
+            "keywords": [
+              "1win",
+              "1xbet",
+              "казино",
+              "промокод",
+              "слоты",
+              "депозит",
+              "фриспины",
+              "фриспин",
+              "ссылка в шапке",
+              "ссылка в профиле",
+              "ссылка в описании",
+              "телеграм в шапке",
+              "букмекер",
+              "ставки на спорт"
+            ]
+          }
+          EOF
+          echo "Initialized default stopwords.json"
+
+      - name: Upload db.bin to fixed Release db-latest (when size >= 50 MB)
+        if: steps.fetch.outputs.use_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          NOTES="Automated SponsorBlock DB snapshot (${{ steps.fetch.outputs.updated_at }}, ${{ steps.fetch.outputs.entries }} entries, SHA-256: ${{ steps.fetch.outputs.sha256 }})"
+          if gh release view db-latest --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload db-latest /tmp/sb_mirror/db.bin --repo "${GITHUB_REPOSITORY}" --clobber
+            gh release edit db-latest --repo "${GITHUB_REPOSITORY}" --notes "${NOTES}"
+          else
+            gh release create db-latest /tmp/sb_mirror/db.bin \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "SponsorBlock DB Latest" \
+              --notes "${NOTES}"
+          fi
+
+      - name: Publish single orphan commit to db-mirror branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          USE_RELEASE: ${{ steps.fetch.outputs.use_release }}
+          UPDATED_AT: ${{ steps.fetch.outputs.updated_at }}
+          SHA256: ${{ steps.fetch.outputs.sha256 }}
+          ENTRIES: ${{ steps.fetch.outputs.entries }}
+        run: |
+          set -euo pipefail
+          WORK_DIR="/tmp/sb_mirror_repo"
+          rm -rf "${WORK_DIR}"
+          mkdir -p "${WORK_DIR}"
+          cd "${WORK_DIR}"
+
+          git init
+          git checkout --orphan db-mirror
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          cp /tmp/sb_mirror/meta.json ./meta.json
+          cp /tmp/sb_mirror/stopwords.json ./stopwords.json
+          if [ "${USE_RELEASE}" != "true" ]; then
+            cp /tmp/sb_mirror/db.bin ./db.bin
+          fi
+
+          git add -A
+          git commit -m "chore(db-mirror): sync ${UPDATED_AT} (${ENTRIES} entries, ${SHA256:0:12})"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --force origin db-mirror

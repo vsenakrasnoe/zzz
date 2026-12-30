@@ -571,6 +571,27 @@ static const NSTimeInterval kNetworkTimeoutSeconds = 5.0;
                     }
                 }
             }
+
+            // Fail-safe mirror stopwords.json sync (only updates if user did not customize stopwords)
+            if (mirrorBase.length > 0 && !cfg.sponsorBlockStopwordsCustomized) {
+                NSURL *swURL = [NSURL URLWithString:[mirrorBase stringByAppendingString:@"/stopwords.json"]];
+                NSInteger swStatus = 0;
+                NSData *swData = [self fetchURL:swURL httpStatus:&swStatus error:nil];
+                if (swData.length > 0) {
+                    id swObj = [NSJSONSerialization JSONObjectWithData:swData options:0 error:nil];
+                    NSArray *keywords = nil;
+                    if ([swObj isKindOfClass:[NSDictionary class]] &&
+                        [((NSDictionary *)swObj)[@"keywords"] isKindOfClass:[NSArray class]]) {
+                        keywords = ((NSDictionary *)swObj)[@"keywords"];
+                    } else if ([swObj isKindOfClass:[NSArray class]]) {
+                        keywords = (NSArray *)swObj;
+                    }
+                    if (keywords.count > 0) {
+                        cfg.sponsorBlockStopwords = keywords;
+                        TTCMLog(@"SB-SUB", @"Synced %lu stopwords from mirror", (unsigned long)keywords.count);
+                    }
+                }
+            }
         } @catch (NSException *ex) {
             TTCMLog(@"SB-DB", @"Exception during sync: %@", ex.reason ?: ex.name);
         }

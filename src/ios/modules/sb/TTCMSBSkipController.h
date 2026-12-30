@@ -24,6 +24,12 @@ NS_ASSUME_NONNULL_BEGIN
 // Called when a player pauses, stops, or leaves screen. Only affects tracking if it matches active player.
 - (void)handlePlaybackStopForObject:(nullable id)playerOrEngine;
 
+// Live subtitle backup callback from TTKMediaSubtitleController when a stopword appears in real time.
+- (void)handleLiveSubtitleMatchAtPtsMs:(int64_t)ptsMs
+                            durationMs:(int64_t)durationMs
+                        matchedKeyword:(NSString *)keyword
+                                engine:(nullable id)engine;
+
 // Clears cached interval analysis results (e.g. after DB update or settings change).
 - (void)clearIntervalCache;
 

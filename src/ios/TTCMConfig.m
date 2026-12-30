@@ -47,6 +47,8 @@
             TTCMKeySBStrictness:              @"normal",
             TTCMKeySBRetimedEnabled:          @YES,
             TTCMKeySBShowSkipToast:           @YES,
+            TTCMKeySBSubtitlesEnabled:        @YES,
+            TTCMKeySBStopwordsCustomized:     @NO,
 
             TTCMKeyRegionCode:                @"US",
 
@@ -114,6 +116,58 @@
 - (void)setLastDBSyncDateString:(NSString *)v {
     if (v) [[self ud] setObject:v forKey:TTCMKeySBLastSyncDateString];
     else [[self ud] removeObjectForKey:TTCMKeySBLastSyncDateString];
+}
+
++ (NSArray<NSString *> *)defaultStopwords {
+    return @[
+        @"1win",
+        @"1xbet",
+        @"казино",
+        @"промокод",
+        @"слоты",
+        @"депозит",
+        @"фриспины",
+        @"фриспин",
+        @"ссылка в шапке",
+        @"ссылка в профиле",
+        @"ссылка в описании",
+        @"телеграм в шапке",
+        @"букмекер",
+        @"ставки на спорт"
+    ];
+}
+
+- (BOOL)sponsorBlockSubtitlesEnabled { return [[self ud] boolForKey:TTCMKeySBSubtitlesEnabled]; }
+- (void)setSponsorBlockSubtitlesEnabled:(BOOL)v { [[self ud] setBool:v forKey:TTCMKeySBSubtitlesEnabled]; }
+
+- (BOOL)sponsorBlockStopwordsCustomized { return [[self ud] boolForKey:TTCMKeySBStopwordsCustomized]; }
+- (void)setSponsorBlockStopwordsCustomized:(BOOL)v { [[self ud] setBool:v forKey:TTCMKeySBStopwordsCustomized]; }
+
+- (NSArray<NSString *> *)sponsorBlockStopwords {
+    NSArray *saved = [[self ud] stringArrayForKey:TTCMKeySBStopwords];
+    if (saved && saved.count > 0) {
+        return saved;
+    }
+    return [TTCMConfig defaultStopwords];
+}
+
+- (void)setSponsorBlockStopwords:(NSArray<NSString *> *)words {
+    NSMutableArray<NSString *> *cleaned = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (id item in words) {
+        if (![item isKindOfClass:[NSString class]]) continue;
+        NSString *trimmed = [[(NSString *)item stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+        if (trimmed.length >= 2 && ![seen containsObject:trimmed]) {
+            [seen addObject:trimmed];
+            [cleaned addObject:trimmed];
+        }
+    }
+    [[self ud] setObject:[cleaned copy] forKey:TTCMKeySBStopwords];
+}
+
+- (void)resetStopwordsToDefault {
+    [[self ud] removeObjectForKey:TTCMKeySBStopwords];
+    [[self ud] setBool:NO forKey:TTCMKeySBStopwordsCustomized];
 }
 
 - (NSString *)targetRegionCode {

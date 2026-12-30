@@ -1,7 +1,9 @@
 #import "TTCMSponsorBlockModule.h"
 #import "TTCMSBDatabaseManager.h"
 #import "TTCMSBSkipController.h"
+#import "TTCMSBSubtitleAnalyzer.h"
 #import "TTCMSBTypes.h"
+#import "../download/TTCMDownloadModule.h"
 #import "../../TTCMConfig.h"
 #import "../../TTCMLogger.h"
 #import "../../TTCMSwizzle.h"
@@ -230,15 +232,62 @@ static void TTCMAppendEngineHints(id engine,
     }
 }
 
+static void TTCMAppendSubtitleURLsFromVideo(id video, NSMutableArray<NSString *> *subURLsOut) {
+    if (!video) return;
+    id cla = TTCMCallObj(video, NSSelectorFromString(@"cla"));
+    if (!cla) return;
+    id captionList = TTCMCallObj(cla, NSSelectorFromString(@"captionList"));
+    if (![captionList isKindOfClass:[NSArray class]] || [(NSArray *)captionList count] == 0) return;
+
+    SEL isOrigSel = NSSelectorFromString(@"isOriginalCaption");
+    SEL langCodeSel = NSSelectorFromString(@"languageCode");
+    SEL urlSel = NSSelectorFromString(@"url");
+    SEL urlListSel = NSSelectorFromString(@"urlList");
+
+    NSMutableArray<NSString *> *primary = [NSMutableArray array];
+    NSMutableArray<NSString *> *secondary = [NSMutableArray array];
+
+    for (id cap in (NSArray *)captionList) {
+        BOOL isOrig = NO;
+        if ([cap respondsToSelector:isOrigSel]) {
+            isOrig = ((BOOL (*)(id, SEL))objc_msgSend)(cap, isOrigSel);
+        }
+        id lang = TTCMCallObj(cap, langCodeSel);
+        BOOL isRuOrEn = ([lang isKindOfClass:[NSString class]] &&
+                         ([(NSString *)lang hasPrefix:@"ru"] || [(NSString *)lang hasPrefix:@"en"]));
+        NSMutableArray<NSString *> *bucket = (isOrig || isRuOrEn) ? primary : secondary;
+
+        id u = TTCMCallObj(cap, urlSel);
+        if ([u isKindOfClass:[NSString class]] && [(NSString *)u hasPrefix:@"http"] && ![bucket containsObject:u]) {
+            [bucket addObject:(NSString *)u];
+        }
+        id uList = TTCMCallObj(cap, urlListSel);
+        if ([uList isKindOfClass:[NSArray class]]) {
+            for (id item in (NSArray *)uList) {
+                if ([item isKindOfClass:[NSString class]] && [(NSString *)item hasPrefix:@"http"] && ![bucket containsObject:item]) {
+                    [bucket addObject:(NSString *)item];
+                }
+            }
+        }
+    }
+
+    [subURLsOut addObjectsFromArray:primary];
+    for (NSString *s in secondary) {
+        if (![subURLsOut containsObject:s]) [subURLsOut addObject:s];
+    }
+}
+
 static TTCMSBVideoSource *TTCMBuildSourceFromPlayerController(id playerVC, id *outEngine) {
     NSMutableArray<NSString *> *localPaths = [NSMutableArray array];
     NSMutableArray<NSString *> *cacheKeys = [NSMutableArray array];
     NSMutableArray<NSString *> *audioURLs = [NSMutableArray array];
     NSMutableArray<NSString *> *videoURLs = [NSMutableArray array];
+    NSMutableArray<NSString *> *subtitleURLs = [NSMutableArray array];
 
     NSString *awemeId = nil;
     id model = TTCMCallObj(playerVC, NSSelectorFromString(@"model"));
     if (model) {
+        [TTCMDownloadModule setLastActiveAwemeModel:model];
         id itemID = TTCMCallObj(model, NSSelectorFromString(@"itemID"));
         if ([itemID isKindOfClass:[NSString class]] && [(NSString *)itemID length] > 0) {
             awemeId = (NSString *)itemID;
@@ -246,6 +295,9 @@ static TTCMSBVideoSource *TTCMBuildSourceFromPlayerController(id playerVC, id *o
 
         id video = TTCMCallObj(model, NSSelectorFromString(@"video"));
         if (video) {
+            // Timed captions for subtitle fallback (TTKCLAModel -> TTKCaptionModel)
+            TTCMAppendSubtitleURLsFromVideo(video, subtitleURLs);
+
             // Lightweight audio-only streams first
             id audioBitrateModels = TTCMCallObj(video, NSSelectorFromString(@"audioBitrateModels"));
             TTCMAppendAudioBitrateURLs(audioBitrateModels, audioURLs, cacheKeys);
@@ -336,6 +388,7 @@ static TTCMSBVideoSource *TTCMBuildSourceFromPlayerController(id playerVC, id *o
     src.cacheKeys = cacheKeys;
     src.audioOnlyURLs = audioURLs;
     src.videoURLs = videoURLs;
+    src.subtitleURLs = subtitleURLs;
     return src;
 }
 
@@ -358,6 +411,7 @@ static TTCMSBVideoSource *TTCMBuildSourceFromEngine(id engine) {
     src.cacheKeys = cacheKeys;
     src.audioOnlyURLs = @[];
     src.videoURLs = videoURLs;
+    src.subtitleURLs = @[];
     return src;
 }
 
@@ -371,6 +425,12 @@ static BOOL hook_vc_play(id self, SEL _cmd) {
     id capturedEngine = sCapturedEngineInVCPlay;
     sCapturedEngineInVCPlay = nil;
     sInsideVCPlayDepth--;
+
+    // Always record active AwemeModel for Module 4 direct saving even if SponsorBlock is toggled off
+    id model = TTCMCallObj(self, NSSelectorFromString(@"model"));
+    if (model) {
+        [TTCMDownloadModule setLastActiveAwemeModel:model];
+    }
 
     if ([TTCMConfig shared].sponsorBlockEnabled) {
         id resolvedEngine = nil;
@@ -452,6 +512,12 @@ static void hook_eng_play(id self, SEL _cmd) {
         return;
     }
     ((void (*)(id, SEL))orig_eng_play)(self, _cmd);
+    // Always record active AwemeModel for Module 4 direct saving even if SponsorBlock is toggled off
+    id model = TTCMCallObj(self, NSSelectorFromString(@"model"));
+    if (model) {
+        [TTCMDownloadModule setLastActiveAwemeModel:model];
+    }
+
     if ([TTCMConfig shared].sponsorBlockEnabled) {
         TTCMSBVideoSource *src = TTCMBuildSourceFromEngine(self);
         if (src) {
@@ -478,6 +544,61 @@ static IMP orig_eng_stop = NULL;
 static void hook_eng_stop(id self, SEL _cmd) {
     ((void (*)(id, SEL))orig_eng_stop)(self, _cmd);
     [[TTCMSBSkipController shared] handlePlaybackStopForObject:self];
+}
+
+#pragma mark - Hook Implementations: TTKMediaSubtitleController (Live Subtitle Backup)
+
+static void TTCMInspectLiveSubtitleObject(id engine, id subInfo) {
+    if (![TTCMConfig shared].sponsorBlockEnabled || ![TTCMConfig shared].sponsorBlockSubtitlesEnabled) return;
+    if (!subInfo) return;
+
+    NSString *content = nil;
+    int64_t ptsMs = 0;
+    int64_t durMs = 0;
+
+    if ([subInfo isKindOfClass:[NSString class]]) {
+        content = (NSString *)subInfo;
+    } else if ([subInfo isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *d = (NSDictionary *)subInfo;
+        if ([d[@"info"] isKindOfClass:[NSString class]]) content = d[@"info"];
+        else if ([d[@"content"] isKindOfClass:[NSString class]]) content = d[@"content"];
+        else if ([d[@"text"] isKindOfClass:[NSString class]]) content = d[@"text"];
+        if ([d[@"pts"] respondsToSelector:@selector(longLongValue)]) ptsMs = [d[@"pts"] longLongValue];
+        if ([d[@"duration"] respondsToSelector:@selector(longLongValue)]) durMs = [d[@"duration"] longLongValue];
+    } else {
+        id c = TTCMCallObj(subInfo, NSSelectorFromString(@"content"));
+        if ([c isKindOfClass:[NSString class]]) content = (NSString *)c;
+        SEL ptsSel = NSSelectorFromString(@"pts");
+        SEL durSel = NSSelectorFromString(@"duration");
+        if ([subInfo respondsToSelector:ptsSel]) {
+            ptsMs = ((int64_t (*)(id, SEL))objc_msgSend)(subInfo, ptsSel);
+        }
+        if ([subInfo respondsToSelector:durSel]) {
+            durMs = ((int64_t (*)(id, SEL))objc_msgSend)(subInfo, durSel);
+        }
+    }
+
+    if (content.length == 0) return;
+    NSString *matchedKw = [TTCMSBSubtitleAnalyzer matchedStopwordInText:content];
+    if (matchedKw.length > 0) {
+        [[TTCMSBSkipController shared] handleLiveSubtitleMatchAtPtsMs:ptsMs
+                                                           durationMs:durMs
+                                                       matchedKeyword:matchedKw
+                                                               engine:engine];
+    }
+}
+
+static IMP orig_sub_callback = NULL;
+static void hook_sub_callback(id self, SEL _cmd, id engine, id subInfo) {
+    ((void (*)(id, SEL, id, id))orig_sub_callback)(self, _cmd, engine, subInfo);
+    TTCMInspectLiveSubtitleObject(engine, subInfo);
+}
+
+static IMP orig_sub_callbackRet = NULL;
+static int hook_sub_callbackRet(id self, SEL _cmd, id engine, id subInfo) {
+    int ret = ((int (*)(id, SEL, id, id))orig_sub_callbackRet)(self, _cmd, engine, subInfo);
+    TTCMInspectLiveSubtitleObject(engine, subInfo);
+    return ret;
 }
 
 #pragma mark - Module Install
@@ -524,6 +645,13 @@ static void hook_eng_stop(id self, SEL _cmd) {
         if (TTCMSwizzleInstanceNamed(@"TTVideoEngine",
                                      NSSelectorFromString(@"stop"),
                                      (IMP)hook_eng_stop, &orig_eng_stop)) hooked++;
+
+        if (TTCMSwizzleInstanceNamed(@"TTKMediaSubtitleController",
+                                     NSSelectorFromString(@"videoEngine:onSubtitleInfoCallBack:"),
+                                     (IMP)hook_sub_callback, &orig_sub_callback)) hooked++;
+        if (TTCMSwizzleInstanceNamed(@"TTKMediaSubtitleController",
+                                     NSSelectorFromString(@"videoEngine:onSubtitleInfoCallBackWithRet:"),
+                                     (IMP)hook_sub_callbackRet, &orig_sub_callbackRet)) hooked++;
 
         TTCMLog(@"SB", @"Module 1 installed (%d hooks active)", hooked);
     });

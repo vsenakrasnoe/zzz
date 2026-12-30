@@ -40,7 +40,7 @@ jobs:
           echo "Checking mirror meta.json at ${MIRROR_BASE_URL}/meta.json ..."
           if curl -fsSL --connect-timeout 10 --max-time 20 "${MIRROR_BASE_URL}/meta.json" -o build/tmp/meta.json; then
             DL_URL=$(python3 -c '
-          import json, sys
+          import json
           try:
               m = json.load(open("build/tmp/meta.json", "r", encoding="utf-8"))
               u = m.get("download_url", "")
@@ -134,7 +134,7 @@ jobs:
           # 1. Pure C++17 SponsorBlock core (-ffp-contract=off is mandatory for ARM64 FFT parity)
           for src in src/core/*.cpp; do
             obj="build/obj/core_$(basename "${src%.cpp}").o"
-            echo "CXX  ${src}"
+            echo "CXX    ${src}"
             xcrun --sdk iphoneos clang++ "${COMMON_FLAGS[@]}" \
               -std=c++17 -ffp-contract=off \
               -Isrc/core \
@@ -146,7 +146,7 @@ jobs:
             rel="${src#src/ios/}"
             safe="${rel//\//_}"
             obj="build/obj/objc_${safe%.m}.o"
-            echo "OBJC ${src}"
+            echo "OBJC   ${src}"
             xcrun --sdk iphoneos clang "${COMMON_FLAGS[@]}" \
               -fobjc-arc \
               -DSB_MIRROR_BASE_URL="\"${MIRROR_BASE_URL}\"" \
@@ -168,7 +168,7 @@ jobs:
           done < <(find src/ios -name '*.mm' -print0)
 
           # 4. Link standalone ARM64 dylib (zero jailbreak framework dependencies)
-          echo "LINK build/out/TTCustomMod.dylib"
+          echo "LINK   build/out/TTCustomMod.dylib"
           xcrun --sdk iphoneos clang++ \
             -arch arm64 \
             -isysroot "${SDK_PATH}" \
@@ -184,6 +184,8 @@ jobs:
             -framework CoreMedia \
             -framework CoreTelephony \
             -framework QuartzCore \
+            -framework Photos \
+            -framework UniformTypeIdentifiers \
             -o build/out/TTCustomMod.dylib
 
           # Ad-hoc sign so the binary has a clean Mach-O code directory before E-Sign re-signs it

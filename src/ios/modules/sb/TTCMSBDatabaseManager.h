@@ -8,6 +8,8 @@
 #pragma once
 
 #import <Foundation/Foundation.h>
+#include <stddef.h>
+#include <stdint.h>
 #import "TTCMSBTypes.h"
 
 NS_ASSUME_NONNULL_BEGIN
