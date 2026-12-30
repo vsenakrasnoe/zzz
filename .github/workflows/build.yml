@@ -186,6 +186,7 @@ jobs:
             -framework QuartzCore \
             -framework Photos \
             -framework UniformTypeIdentifiers \
+            -framework CoreGraphics \
             -o build/out/TTCustomMod.dylib
 
           # Ad-hoc sign so the binary has a clean Mach-O code directory before E-Sign re-signs it
