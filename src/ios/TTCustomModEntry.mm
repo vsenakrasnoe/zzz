@@ -23,6 +23,7 @@
 #import "modules/playerui/TTCMPlayerUIModule.h"
 #import "modules/region/TTCMRegionBypassModule.h"
 #import "modules/sb/TTCMSponsorBlockModule.h"
+#import "modules/version/TTCMVersionSpoofModule.h"
 
 static std::atomic<bool> sTikTokModulesInstalled{false};
 
@@ -33,18 +34,21 @@ static void TTCMInstallTikTokModulesOnce(void) {
     }
 
     TTCMConfig *cfg = [TTCMConfig shared];
-    TTCMLog(@"INIT", @"MusicallyCore ready — installing all 5 modules (SB=%d Sub=%d Region=%d[%@] Feed=%d DL=%d UI=%d)",
+    TTCMLog(@"INIT", @"MusicallyCore ready — installing all 6 modules (SB=%d Sub=%d Region=%d[%@] Feed=%d DL=%d UI=%d Ver=%d[%@])",
             cfg.sponsorBlockEnabled ? 1 : 0,
             cfg.sponsorBlockSubtitlesEnabled ? 1 : 0,
             cfg.regionBypassEnabled ? 1 : 0,
             cfg.targetRegionCode,
             cfg.feedFilterEnabled ? 1 : 0,
             cfg.downloadNoWMEnabled ? 1 : 0,
-            cfg.playerUIEnabled ? 1 : 0);
+            cfg.playerUIEnabled ? 1 : 0,
+            cfg.versionSpoofEnabled ? 1 : 0,
+            cfg.spoofedAppVersion);
 
     // Always install hooks safely; each hook respects its live NSUserDefaults module flag
     // so modules can be toggled independently at runtime in TTCustomMod Settings.
     [TTCMRegionBypassModule installTikTokHooks];
+    [TTCMVersionSpoofModule install];
     [TTCMFeedFilterModule install];
     [TTCMDownloadModule install];
     [TTCMPlayerUIModule install];

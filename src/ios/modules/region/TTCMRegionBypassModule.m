@@ -1,4 +1,5 @@
 #import "TTCMRegionBypassModule.h"
+#import "../version/TTCMVersionSpoofModule.h"
 #import "../../TTCMConfig.h"
 #import "../../TTCMLogger.h"
 #import "../../TTCMSwizzle.h"
@@ -20,129 +21,135 @@ static inline TTCMRegionProfile *TTCMRegionCurrent(void) {
     return [[TTCMConfig shared] activeRegionProfile];
 }
 
-// Rewrites region/carrier keys inside a dictionary.
-// When `injectMissingCoreKeys` is YES (for commonParams dicts), ensures core keys are present.
+// Rewrites region/carrier keys inside a dictionary, then delegates to Module 6
+// (TTCMVersionSpoofModule) if version spoofing is active (works even when Region Bypass is off).
 static id TTCMPatchRegionDict(id dictObj, BOOL injectMissingCoreKeys) {
-    if (!TTCMRegionActive()) return dictObj;
     if (![dictObj isKindOfClass:[NSDictionary class]]) return dictObj;
 
-    NSDictionary *src = (NSDictionary *)dictObj;
-    TTCMRegionProfile *profile = TTCMRegionCurrent();
-    NSMutableDictionary *mut = nil;
+    id current = dictObj;
+    if (TTCMRegionActive()) {
+        NSDictionary *src = (NSDictionary *)dictObj;
+        TTCMRegionProfile *profile = TTCMRegionCurrent();
+        NSMutableDictionary *mut = nil;
 
-    static NSSet<NSString *> *regionUpperKeys = nil;
-    static NSSet<NSString *> *mccMncKeys = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        regionUpperKeys = [NSSet setWithArray:@[
-            @"region",
-            @"sys_region",
-            @"carrier_region",
-            @"carrier_region_v2",
-            @"residence",
-            @"op_region",
-            @"app_region",
-            @"account_region",
-            @"current_region",
-            @"store_region",
-            @"priority_region",
-            @"sim_region"
-        ]];
-        mccMncKeys = [NSSet setWithArray:@[
-            @"mcc_mnc",
-            @"carrier_mcc_mnc"
-        ]];
-    });
+        static NSSet<NSString *> *regionUpperKeys = nil;
+        static NSSet<NSString *> *mccMncKeys = nil;
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            regionUpperKeys = [NSSet setWithArray:@[
+                @"region",
+                @"sys_region",
+                @"carrier_region",
+                @"carrier_region_v2",
+                @"residence",
+                @"op_region",
+                @"app_region",
+                @"account_region",
+                @"current_region",
+                @"store_region",
+                @"priority_region",
+                @"sim_region"
+            ]];
+            mccMncKeys = [NSSet setWithArray:@[
+                @"mcc_mnc",
+                @"carrier_mcc_mnc"
+            ]];
+        });
 
-    for (id key in src) {
-        if (![key isKindOfClass:[NSString class]]) continue;
-        NSString *k = (NSString *)key;
-        if ([regionUpperKeys containsObject:k]) {
-            if (!mut) mut = [src mutableCopy];
-            mut[k] = profile.regionCode;
-        } else if ([mccMncKeys containsObject:k]) {
-            if (!mut) mut = [src mutableCopy];
-            mut[k] = profile.mccMnc;
-        } else if ([k isEqualToString:@"mcc"]) {
-            if (!mut) mut = [src mutableCopy];
-            mut[k] = profile.mcc;
-        } else if ([k isEqualToString:@"mnc"]) {
-            if (!mut) mut = [src mutableCopy];
-            mut[k] = profile.mnc;
-        } else if ([k isEqualToString:@"carrier_name"]) {
-            if (!mut) mut = [src mutableCopy];
-            mut[k] = profile.carrierName;
+        for (id key in src) {
+            if (![key isKindOfClass:[NSString class]]) continue;
+            NSString *k = (NSString *)key;
+            if ([regionUpperKeys containsObject:k]) {
+                if (!mut) mut = [src mutableCopy];
+                mut[k] = profile.regionCode;
+            } else if ([mccMncKeys containsObject:k]) {
+                if (!mut) mut = [src mutableCopy];
+                mut[k] = profile.mccMnc;
+            } else if ([k isEqualToString:@"mcc"]) {
+                if (!mut) mut = [src mutableCopy];
+                mut[k] = profile.mcc;
+            } else if ([k isEqualToString:@"mnc"]) {
+                if (!mut) mut = [src mutableCopy];
+                mut[k] = profile.mnc;
+            } else if ([k isEqualToString:@"carrier_name"]) {
+                if (!mut) mut = [src mutableCopy];
+                mut[k] = profile.carrierName;
+            }
         }
+
+        if (injectMissingCoreKeys && src.count > 0) {
+            if (!mut) mut = [src mutableCopy];
+            mut[@"region"] = profile.regionCode;
+            mut[@"sys_region"] = profile.regionCode;
+            mut[@"carrier_region"] = profile.regionCode;
+            mut[@"residence"] = profile.regionCode;
+            mut[@"mcc_mnc"] = profile.mccMnc;
+        }
+
+        if (mut) current = mut;
     }
 
-    if (injectMissingCoreKeys && src.count > 0) {
-        if (!mut) mut = [src mutableCopy];
-        mut[@"region"] = profile.regionCode;
-        mut[@"sys_region"] = profile.regionCode;
-        mut[@"carrier_region"] = profile.regionCode;
-        mut[@"residence"] = profile.regionCode;
-        mut[@"mcc_mnc"] = profile.mccMnc;
-    }
-
-    return mut ?: dictObj;
+    return [TTCMVersionSpoofModule patchVersionParamsInDictionary:current];
 }
 
-// Rewrites ONLY already-present region query parameters on a TTHttpRequest's URL
-// (never alters unrelated/signed CDN URLs that don't carry TikTok region params).
+// Rewrites ONLY already-present region query parameters on a TTHttpRequest's URL,
+// then delegates version query/User-Agent spoofing to TTCMVersionSpoofModule.
 static void TTCMPatchRequestURLIfNeeded(id httpRequest) {
-    if (!TTCMRegionActive() || !httpRequest) return;
+    if (!httpRequest) return;
 
-    SEL getURLSel = NSSelectorFromString(@"URL");
-    SEL setURLSel = NSSelectorFromString(@"setURL:");
-    if (![httpRequest respondsToSelector:getURLSel] || ![httpRequest respondsToSelector:setURLSel]) {
-        return;
-    }
+    if (TTCMRegionActive()) {
+        SEL getURLSel = NSSelectorFromString(@"URL");
+        SEL setURLSel = NSSelectorFromString(@"setURL:");
+        if ([httpRequest respondsToSelector:getURLSel] && [httpRequest respondsToSelector:setURLSel]) {
+            NSURL *origURL = ((NSURL * (*)(id, SEL))objc_msgSend)(httpRequest, getURLSel);
+            if ([origURL isKindOfClass:[NSURL class]] && origURL.query.length > 0) {
+                NSURLComponents *comps = [NSURLComponents componentsWithURL:origURL resolvingAgainstBaseURL:NO];
+                if (comps && comps.queryItems.count > 0) {
+                    TTCMRegionProfile *profile = TTCMRegionCurrent();
+                    BOOL changed = NO;
+                    NSMutableArray<NSURLQueryItem *> *newItems = [NSMutableArray arrayWithCapacity:comps.queryItems.count];
 
-    NSURL *origURL = ((NSURL * (*)(id, SEL))objc_msgSend)(httpRequest, getURLSel);
-    if (![origURL isKindOfClass:[NSURL class]] || origURL.query.length == 0) return;
+                    for (NSURLQueryItem *item in comps.queryItems) {
+                        NSString *name = item.name;
+                        if ([name isEqualToString:@"region"] ||
+                            [name isEqualToString:@"sys_region"] ||
+                            [name isEqualToString:@"carrier_region"] ||
+                            [name isEqualToString:@"carrier_region_v2"] ||
+                            [name isEqualToString:@"residence"] ||
+                            [name isEqualToString:@"op_region"] ||
+                            [name isEqualToString:@"app_region"] ||
+                            [name isEqualToString:@"account_region"] ||
+                            [name isEqualToString:@"current_region"] ||
+                            [name isEqualToString:@"store_region"] ||
+                            [name isEqualToString:@"priority_region"]) {
+                            if (![item.value isEqualToString:profile.regionCode]) {
+                                [newItems addObject:[NSURLQueryItem queryItemWithName:name value:profile.regionCode]];
+                                changed = YES;
+                                continue;
+                            }
+                        } else if ([name isEqualToString:@"mcc_mnc"] || [name isEqualToString:@"carrier_mcc_mnc"]) {
+                            if (![item.value isEqualToString:profile.mccMnc]) {
+                                [newItems addObject:[NSURLQueryItem queryItemWithName:name value:profile.mccMnc]];
+                                changed = YES;
+                                continue;
+                            }
+                        }
+                        [newItems addObject:item];
+                    }
 
-    NSURLComponents *comps = [NSURLComponents componentsWithURL:origURL resolvingAgainstBaseURL:NO];
-    if (!comps || comps.queryItems.count == 0) return;
-
-    TTCMRegionProfile *profile = TTCMRegionCurrent();
-    BOOL changed = NO;
-    NSMutableArray<NSURLQueryItem *> *newItems = [NSMutableArray arrayWithCapacity:comps.queryItems.count];
-
-    for (NSURLQueryItem *item in comps.queryItems) {
-        NSString *name = item.name;
-        if ([name isEqualToString:@"region"] ||
-            [name isEqualToString:@"sys_region"] ||
-            [name isEqualToString:@"carrier_region"] ||
-            [name isEqualToString:@"carrier_region_v2"] ||
-            [name isEqualToString:@"residence"] ||
-            [name isEqualToString:@"op_region"] ||
-            [name isEqualToString:@"app_region"] ||
-            [name isEqualToString:@"account_region"] ||
-            [name isEqualToString:@"current_region"] ||
-            [name isEqualToString:@"store_region"] ||
-            [name isEqualToString:@"priority_region"]) {
-            if (![item.value isEqualToString:profile.regionCode]) {
-                [newItems addObject:[NSURLQueryItem queryItemWithName:name value:profile.regionCode]];
-                changed = YES;
-                continue;
-            }
-        } else if ([name isEqualToString:@"mcc_mnc"] || [name isEqualToString:@"carrier_mcc_mnc"]) {
-            if (![item.value isEqualToString:profile.mccMnc]) {
-                [newItems addObject:[NSURLQueryItem queryItemWithName:name value:profile.mccMnc]];
-                changed = YES;
-                continue;
+                    if (changed) {
+                        comps.queryItems = newItems;
+                        NSURL *patched = comps.URL;
+                        if (patched) {
+                            ((void (*)(id, SEL, NSURL *))objc_msgSend)(httpRequest, setURLSel, patched);
+                        }
+                    }
+                }
             }
         }
-        [newItems addObject:item];
     }
 
-    if (changed) {
-        comps.queryItems = newItems;
-        NSURL *patched = comps.URL;
-        if (patched) {
-            ((void (*)(id, SEL, NSURL *))objc_msgSend)(httpRequest, setURLSel, patched);
-        }
-    }
+    [TTCMVersionSpoofModule patchVersionInHttpRequest:httpRequest];
 }
 
 #pragma mark - 1. System Hooks: CTCarrier / CTTelephonyNetworkInfo / NSLocale

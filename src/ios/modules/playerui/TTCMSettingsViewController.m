@@ -5,6 +5,7 @@
 #import "../download/TTCMDownloadModule.h"
 #import "../sb/TTCMSBDatabaseManager.h"
 #import "../sb/TTCMSBSkipController.h"
+#import "../version/TTCMVersionSpoofModule.h"
 
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -103,6 +104,7 @@
 typedef NS_ENUM(NSInteger, TTCMSettingsSection) {
     TTCMSettingsSectionModules = 0,
     TTCMSettingsSectionRegion,
+    TTCMSettingsSectionVersionSpoof,
     TTCMSettingsSectionFeedFilter,
     TTCMSettingsSectionSponsorBlock,
     TTCMSettingsSectionTools,
@@ -116,6 +118,7 @@ typedef NS_ENUM(NSInteger, TTCMSwitchTag) {
     TTCMSwitchTagFeed,
     TTCMSwitchTagDownload,
     TTCMSwitchTagPlayerUI,
+    TTCMSwitchTagVersionSpoof,
     TTCMSwitchTagFilterAds,
     TTCMSwitchTagFilterLive,
     TTCMSwitchTagFilterShop,
@@ -213,8 +216,9 @@ typedef NS_ENUM(NSInteger, TTCMSwitchTag) {
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     (void)tableView;
     switch ((TTCMSettingsSection)section) {
-        case TTCMSettingsSectionModules:      return 6;
+        case TTCMSettingsSectionModules:      return 7;
         case TTCMSettingsSectionRegion:       return 1;
+        case TTCMSettingsSectionVersionSpoof: return 2;
         case TTCMSettingsSectionFeedFilter:   return 3;
         case TTCMSettingsSectionSponsorBlock: return 7;
         case TTCMSettingsSectionTools:        return 4;
@@ -227,6 +231,7 @@ typedef NS_ENUM(NSInteger, TTCMSwitchTag) {
     switch ((TTCMSettingsSection)section) {
         case TTCMSettingsSectionModules:      return @"Модули (независимое включение)";
         case TTCMSettingsSectionRegion:       return @"Обход РФ / Регион";
+        case TTCMSettingsSectionVersionSpoof: return @"Подмена версии TikTok";
         case TTCMSettingsSectionFeedFilter:   return @"Фильтрация ленты";
         case TTCMSettingsSectionSponsorBlock: return @"SponsorBlock — База и Субтитры";
         case TTCMSettingsSectionTools:        return @"Инструменты и Диагностика";
@@ -238,6 +243,9 @@ typedef NS_ENUM(NSInteger, TTCMSwitchTag) {
     (void)tableView;
     if (section == TTCMSettingsSectionRegion) {
         return @"Для полной смены региона в стартовых запросах перезапустите TikTok.";
+    }
+    if (section == TTCMSettingsSectionVersionSpoof) {
+        return @"Подменяет app_version/version_code/User-Agent в запросах и подавляет окно принудительного обновления.";
     }
     if (section == TTCMSettingsSectionTools) {
         return @"Меню открывается тройным тапом в левом верхнем углу экрана или кнопкой TTMod в настройках TikTok.";
@@ -321,6 +329,10 @@ typedef NS_ENUM(NSInteger, TTCMSwitchTag) {
                                                 subtitle:@"Принудительный progress bar на коротких роликах"
                                                       on:cfg.playerUIEnabled
                                                      tag:TTCMSwitchTagPlayerUI];
+                case 6: return [self switchCellWithTitle:@"Подмена версии TikTok"
+                                                subtitle:@"Спуфинг версии в сети и защита от force-update"
+                                                      on:cfg.versionSpoofEnabled
+                                                     tag:TTCMSwitchTagVersionSpoof];
             }
             break;
         }
@@ -329,6 +341,30 @@ typedef NS_ENUM(NSInteger, TTCMSwitchTag) {
             TTCMRegionProfile *p = [cfg activeRegionProfile];
             NSString *val = [NSString stringWithFormat:@"%@ (%@ / %@)", p.regionCode, p.mccMnc, p.carrierName];
             return [self valueCellWithTitle:@"Целевой регион" value:val disclosure:YES];
+        }
+
+        case TTCMSettingsSectionVersionSpoof: {
+            if (indexPath.row == 0) {
+                NSString *ver = cfg.spoofedAppVersion;
+                NSString *code = [TTCMVersionSpoofModule computedSpoofedVersionCodeForVersion:ver];
+                return [self valueCellWithTitle:@"Целевая версия (X.Y.Z)"
+                                          value:[NSString stringWithFormat:@"%@ (%@)", ver, code]
+                                     disclosure:YES];
+            } else {
+                NSString *sub = [NSString stringWithFormat:@"Реальная: %@ (%@) • Статус: %@\nПодменено запросов: %llu",
+                                 [TTCMVersionSpoofModule realShortVersion],
+                                 [TTCMVersionSpoofModule realBundleVersion],
+                                 cfg.versionSpoofEnabled ? @"ВКЛ" : @"ВЫКЛ",
+                                 (unsigned long long)[TTCMVersionSpoofModule spoofedRequestCount]];
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                cell.textLabel.text = @"Состояние подмены версии";
+                cell.textLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium];
+                cell.detailTextLabel.text = sub;
+                cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+                cell.detailTextLabel.numberOfLines = 2;
+                return cell;
+            }
         }
 
         case TTCMSettingsSectionFeedFilter: {
@@ -441,6 +477,12 @@ typedef NS_ENUM(NSInteger, TTCMSwitchTag) {
         case TTCMSwitchTagFeed:        cfg.feedFilterEnabled = on; break;
         case TTCMSwitchTagDownload:    cfg.downloadNoWMEnabled = on; break;
         case TTCMSwitchTagPlayerUI:    cfg.playerUIEnabled = on; break;
+        case TTCMSwitchTagVersionSpoof:
+            cfg.versionSpoofEnabled = on;
+            [TTCMVersionSpoofModule logCurrentStatusWithReason:@"toggle"];
+            [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:TTCMSettingsSectionVersionSpoof]
+                          withRowAnimation:UITableViewRowAnimationNone];
+            break;
         case TTCMSwitchTagFilterAds:   cfg.filterAdsEnabled = on; break;
         case TTCMSwitchTagFilterLive:  cfg.filterLiveEnabled = on; break;
         case TTCMSwitchTagFilterShop:  cfg.filterShopEnabled = on; break;
@@ -460,6 +502,11 @@ typedef NS_ENUM(NSInteger, TTCMSwitchTag) {
 
     if (indexPath.section == TTCMSettingsSectionRegion && indexPath.row == 0) {
         [self showRegionPicker];
+        return;
+    }
+
+    if (indexPath.section == TTCMSettingsSectionVersionSpoof && indexPath.row == 0) {
+        [self showSpoofedVersionEditor];
         return;
     }
 
@@ -492,6 +539,7 @@ typedef NS_ENUM(NSInteger, TTCMSwitchTag) {
             }
             [TTCMDownloadModule saveAwemeModelToPhotos:activeModel completion:nil];
         } else if (indexPath.row == 2) {
+            [TTCMVersionSpoofModule logCurrentStatusWithReason:@"export"];
             NSString *logText = [[TTCMLogger shared] exportLogText];
             [UIPasteboard generalPasteboard].string = logText;
             TTCMLog(@"DIAG", @"Log copied from Settings (%lu chars)", (unsigned long)logText.length);
@@ -551,6 +599,48 @@ typedef NS_ENUM(NSInteger, TTCMSwitchTag) {
     sheet.popoverPresentationController.sourceView = self.view;
     sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
     [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)showSpoofedVersionEditor {
+    TTCMConfig *cfg = [TTCMConfig shared];
+    NSString *realVer = [TTCMVersionSpoofModule realShortVersion];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Целевая версия TikTok"
+                                                                   message:[NSString stringWithFormat:@"Формат X.Y.Z (реальная версия: %@)", realVer]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = cfg.spoofedAppVersion;
+        tf.placeholder = TTCMDefaultSpoofedAppVersion;
+        tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+
+    __weak __typeof__(self) weakSelf = self;
+    __weak UIAlertController *weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Сохранить" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        (void)action;
+        NSString *raw = weakAlert.textFields.firstObject.text ?: @"";
+        NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (![TTCMConfig isValidAppVersionString:trimmed]) {
+            [TTCMToast showText:@"Неверный формат (нужно X.Y.Z, напр. 49.0.0)" duration:2.0];
+            return;
+        }
+        cfg.spoofedAppVersion = trimmed;
+        [TTCMVersionSpoofModule logCurrentStatusWithReason:@"edit"];
+        [weakSelf.tableView reloadData];
+        NSString *code = [TTCMVersionSpoofModule computedSpoofedVersionCodeForVersion:trimmed];
+        [TTCMToast showText:[NSString stringWithFormat:@"Версия: %@ (код %@)", trimmed, code] duration:1.6];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Сбросить (48.3.0)" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        (void)action;
+        cfg.spoofedAppVersion = TTCMDefaultSpoofedAppVersion;
+        [TTCMVersionSpoofModule logCurrentStatusWithReason:@"reset"];
+        [weakSelf.tableView reloadData];
+        [TTCMToast showText:@"Сброшено на 48.3.0" duration:1.3];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)showMirrorURLEditor {

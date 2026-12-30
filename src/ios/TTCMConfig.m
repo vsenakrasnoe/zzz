@@ -42,6 +42,7 @@
             TTCMKeyModuleFeedFilterEnabled:   @YES,
             TTCMKeyModuleDownloadNoWMEnabled: @YES,
             TTCMKeyModulePlayerUIEnabled:     @YES,
+            TTCMKeyModuleVersionSpoofEnabled: @NO,
 
             TTCMKeySBMirrorBaseURL:           TTCMDefaultMirrorBaseURL,
             TTCMKeySBStrictness:              @"normal",
@@ -55,6 +56,8 @@
             TTCMKeyFilterAdsEnabled:          @YES,
             TTCMKeyFilterLiveEnabled:         @NO,
             TTCMKeyFilterShopEnabled:         @NO,
+
+            TTCMKeySpoofedAppVersion:         TTCMDefaultSpoofedAppVersion,
         }];
     }
     return self;
@@ -78,6 +81,9 @@
 
 - (BOOL)playerUIEnabled { return [[self ud] boolForKey:TTCMKeyModulePlayerUIEnabled]; }
 - (void)setPlayerUIEnabled:(BOOL)v { [[self ud] setBool:v forKey:TTCMKeyModulePlayerUIEnabled]; }
+
+- (BOOL)versionSpoofEnabled { return [[self ud] boolForKey:TTCMKeyModuleVersionSpoofEnabled]; }
+- (void)setVersionSpoofEnabled:(BOOL)v { [[self ud] setBool:v forKey:TTCMKeyModuleVersionSpoofEnabled]; }
 
 - (NSString *)sponsorBlockMirrorBaseURL {
     NSString *s = [[self ud] stringForKey:TTCMKeySBMirrorBaseURL];
@@ -214,5 +220,33 @@
 
 - (BOOL)filterShopEnabled { return [[self ud] boolForKey:TTCMKeyFilterShopEnabled]; }
 - (void)setFilterShopEnabled:(BOOL)v { [[self ud] setBool:v forKey:TTCMKeyFilterShopEnabled]; }
+
++ (BOOL)isValidAppVersionString:(nullable NSString *)version {
+    if (![version isKindOfClass:[NSString class]]) return NO;
+    NSString *trimmed = [version stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSArray<NSString *> *parts = [trimmed componentsSeparatedByString:@"."];
+    if (parts.count != 3) return NO;
+
+    NSCharacterSet *nonDigits = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet];
+    for (NSUInteger i = 0; i < 3; i++) {
+        NSString *p = parts[i];
+        if (p.length == 0 || p.length > 3) return NO;
+        if ([p rangeOfCharacterFromSet:nonDigits].location != NSNotFound) return NO;
+    }
+    if (parts[0].integerValue < 1) return NO;
+    return YES;
+}
+
+- (NSString *)spoofedAppVersion {
+    NSString *v = [[self ud] stringForKey:TTCMKeySpoofedAppVersion];
+    return [TTCMConfig isValidAppVersionString:v] ? v : TTCMDefaultSpoofedAppVersion;
+}
+
+- (void)setSpoofedAppVersion:(NSString *)v {
+    NSString *trimmed = [v stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([TTCMConfig isValidAppVersionString:trimmed]) {
+        [[self ud] setObject:trimmed forKey:TTCMKeySpoofedAppVersion];
+    }
+}
 
 @end

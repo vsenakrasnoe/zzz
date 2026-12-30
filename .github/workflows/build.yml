@@ -141,7 +141,17 @@ jobs:
               -c "${src}" -o "${obj}"
           done
 
-          # 2. Objective-C files
+          # 2. Objective-C files (explicitly verify all 6 modules are present)
+          for req in \
+            src/ios/modules/region/TTCMRegionBypassModule.m \
+            src/ios/modules/feed/TTCMFeedFilterModule.m \
+            src/ios/modules/download/TTCMDownloadModule.m \
+            src/ios/modules/playerui/TTCMPlayerUIModule.m \
+            src/ios/modules/playerui/TTCMSettingsViewController.m \
+            src/ios/modules/version/TTCMVersionSpoofModule.m; do
+            test -f "${req}" || { echo "ERROR: Missing required module source ${req}"; exit 1; }
+          done
+
           while IFS= read -r -d '' src; do
             rel="${src#src/ios/}"
             safe="${rel//\//_}"
@@ -180,13 +190,13 @@ jobs:
             -lc++ \
             -framework Foundation \
             -framework UIKit \
+            -framework CoreGraphics \
             -framework AVFoundation \
             -framework CoreMedia \
             -framework CoreTelephony \
             -framework QuartzCore \
             -framework Photos \
             -framework UniformTypeIdentifiers \
-            -framework CoreGraphics \
             -o build/out/TTCustomMod.dylib
 
           # Ad-hoc sign so the binary has a clean Mach-O code directory before E-Sign re-signs it

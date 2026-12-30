@@ -22,6 +22,7 @@ static NSString * const TTCMKeyModuleRegionBypassEnabled   = @"ttcm.module.regio
 static NSString * const TTCMKeyModuleFeedFilterEnabled     = @"ttcm.module.feed_filter.enabled";
 static NSString * const TTCMKeyModuleDownloadNoWMEnabled   = @"ttcm.module.download_nowm.enabled";
 static NSString * const TTCMKeyModulePlayerUIEnabled       = @"ttcm.module.player_ui.enabled";
+static NSString * const TTCMKeyModuleVersionSpoofEnabled   = @"ttcm.module.version_spoof.enabled";
 
 // Module 1 (SponsorBlock) settings
 static NSString * const TTCMKeySBMirrorBaseURL             = @"ttcm.sb.mirror_base_url";
@@ -43,6 +44,10 @@ static NSString * const TTCMKeyFilterAdsEnabled            = @"ttcm.feed.filter_
 static NSString * const TTCMKeyFilterLiveEnabled           = @"ttcm.feed.filter_live";
 static NSString * const TTCMKeyFilterShopEnabled           = @"ttcm.feed.filter_shop";
 
+// Module 6 (App version spoof) settings
+static NSString * const TTCMKeySpoofedAppVersion           = @"ttcm.version.spoofed_app_version";
+static NSString * const TTCMDefaultSpoofedAppVersion       = @"48.3.0";
+
 @interface TTCMRegionProfile : NSObject
 @property (nonatomic, copy, readonly) NSString *regionCode;   // e.g. @"US"
 @property (nonatomic, copy, readonly) NSString *isoLower;     // e.g. @"us"
@@ -62,6 +67,7 @@ static NSString * const TTCMKeyFilterShopEnabled           = @"ttcm.feed.filter_
 @property (nonatomic, assign) BOOL feedFilterEnabled;
 @property (nonatomic, assign) BOOL downloadNoWMEnabled;
 @property (nonatomic, assign) BOOL playerUIEnabled;
+@property (nonatomic, assign) BOOL versionSpoofEnabled;
 
 // SponsorBlock options
 @property (nonatomic, copy) NSString *sponsorBlockMirrorBaseURL;
@@ -86,6 +92,10 @@ static NSString * const TTCMKeyFilterShopEnabled           = @"ttcm.feed.filter_
 @property (nonatomic, assign) BOOL filterAdsEnabled;
 @property (nonatomic, assign) BOOL filterLiveEnabled;
 @property (nonatomic, assign) BOOL filterShopEnabled;
+
+// Module 6: App version spoof options
+@property (nonatomic, copy) NSString *spoofedAppVersion;
++ (BOOL)isValidAppVersionString:(nullable NSString *)version;
 
 @end
 
