@@ -1,0 +1,10 @@
+{
+  "format": "MADB",
+  "version": 2,
+  "entries": 107,
+  "size": 583932,
+  "sha256": "512f14d2be8af1ef0dee700def060829c981bc55af0e59054faa66ae64ef85a4",
+  "updated_at": "2027-01-02T10:18:39Z",
+  "storage": "branch",
+  "download_url": "https://raw.githubusercontent.com/vsenakrasnoe/zzz/db-mirror/db.bin"
+}
